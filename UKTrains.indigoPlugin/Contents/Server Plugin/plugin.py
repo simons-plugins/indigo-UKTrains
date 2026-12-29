@@ -33,6 +33,7 @@ import tempfile
 import subprocess
 import threading
 from subprocess import call
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Tuple, Optional, List, Any
@@ -87,6 +88,8 @@ class _EventLogForwarder(logging.Handler):
 		self._indigo_log_handler = indigo_log_handler
 
 	def emit(self, record: logging.LogRecord):
+		if getattr(record, "file_only", False):
+			return
 		try:
 			self._indigo_log_handler.handle(record)
 		except Exception:
@@ -209,12 +212,18 @@ class PluginLogger:
 			had_failure = self._failure_state.pop(key, None) is not None
 		if not had_failure:
 			return
-		self.logger.info(message)
-		if self._event_log_handler is not None:
-			record = self.logger.makeRecord(
-				self.logger.name, logging.INFO, "plugin.py", 0, message, (), None
-			)
-			self._event_log_handler.handle(record)
+		try:
+			self.logger.info(message)
+			if self._event_log_handler is not None:
+				record = self.logger.makeRecord(
+					self.logger.name, logging.INFO, "plugin.py", 0, message, (), None
+				)
+				self._event_log_handler.handle(record)
+		except Exception:
+			# Don't forward the diagnostic back to the broken Event Log.
+			# Even record creation itself may be failing.
+			with suppress(Exception):
+				self.logger.exception(f"Unable to log recovery for {key}", extra={"file_only": True})
 
 	def clear_failure(self, key: str):
 		"""Silently clear a failure key without logging a recovery line.
@@ -1221,7 +1230,13 @@ class Plugin(indigo.PluginBase):
 					dev.updateStateOnServer('destinationCRS',value = dev.pluginProps['destinationCode'])
 
 					# Update the device with the latest information
-					deviceRefresh = routeUpdate(dev, runtime_config.api_key, self.paths, self.plugin_logger, self.pluginPrefs)
+					try:
+						deviceRefresh = routeUpdate(dev, runtime_config.api_key, self.paths, self.plugin_logger, self.pluginPrefs)
+					except self.StopThread:
+						raise
+					except Exception:
+						self.plugin_logger.exception(f"Unexpected error refreshing route for '{dev.name}'")
+						deviceRefresh = False
 
 					if not deviceRefresh:
 						# Update failed - probably due to SOAP server timeout

@@ -322,3 +322,18 @@ class TestFailureStateThreadSafety:
 
         assert not any(thread.is_alive() for thread in writer_threads)
         assert errors == []
+
+
+@pytest.mark.unit
+def test_recovery_clears_state_even_if_record_creation_fails(plugin_logger, event_log, monkeypatch):
+    plugin_logger.log_failure("route:1", "Failed")
+
+    def broken_record(*args, **kwargs):
+        raise RuntimeError("Cannot create a log record")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(plugin_logger.logger, "makeRecord", broken_record)
+        plugin_logger.log_recovery("route:1", "Recovered")
+
+    plugin_logger.log_recovery("route:1", "Already recovered")
+    assert [record.getMessage() for record in event_log.records] == ["Failed"]

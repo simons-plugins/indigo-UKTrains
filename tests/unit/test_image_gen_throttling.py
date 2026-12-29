@@ -557,3 +557,34 @@ class TestNoStylesConfigThrottling:
         assert result is False
         assert len(event_log.records) == 2
         assert event_log.records[1].levelno == logging.ERROR
+
+
+@pytest.mark.unit
+def test_broken_event_log_does_not_turn_recovery_into_render_failure(
+    plugin_logger, event_log, file_log, paths, mock_device
+):
+    key = f"image_gen:{mock_device.id}:classic"
+    plugin_logger.log_failure(key, "Previous render failed")
+
+    with patch.object(event_log, "handle", side_effect=RuntimeError("Event Log unavailable")) as emit, \
+         patch("image_generator.subprocess.run", return_value=_run_result(0)):
+        assert _generate_departure_image(
+            paths.plugin_root, paths.image_filename, paths.text_filename,
+            paths.parameters_filename, True, mock_device, plugin_logger,
+        )
+        assert mock_device.states["imageGenerationStatus"] == "success"
+        plugin_logger.log_recovery(key, "Already recovered")
+        emit.assert_called_once()
+
+    assert any(record.exc_info and key in record.getMessage() for record in file_log.records)
+
+
+@pytest.mark.unit
+def test_success_bookkeeping_error_is_not_a_subprocess_failure(plugin_logger, paths):
+    with patch("image_generator.subprocess.run", return_value=_run_result(0)), \
+         patch.object(plugin_logger, "log_recovery", side_effect=RuntimeError("bookkeeping")):
+        with pytest.raises(RuntimeError, match="bookkeeping"):
+            _generate_single_image(
+                paths.plugin_root, paths.image_filename, paths.text_filename,
+                paths.parameters_filename, True, "classic", make_device(), plugin_logger,
+            )

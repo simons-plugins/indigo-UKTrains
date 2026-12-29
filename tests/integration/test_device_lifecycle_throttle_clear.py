@@ -149,3 +149,35 @@ class TestImageGenTotalFailureIsOneEventLogError:
         assert len(event_log.records) == 1
         assert event_log.records[0].levelno == logging.ERROR
         assert "No board styles enabled" in event_log.records[0].getMessage()
+
+
+@pytest.mark.integration
+def test_one_route_exception_does_not_skip_the_next_device(
+    plugin_logger, mock_plugin_paths, event_log
+):
+    instance = SimpleNamespace(
+        plugin_logger=plugin_logger, logger=Mock(), pluginPrefs={},
+        config=SimpleNamespace(debug=False), paths=mock_plugin_paths,
+        # Stop at the end of the first polling cycle.
+        StopThread=plugin.Plugin.StopThread, sleep=Mock(side_effect=plugin.Plugin.StopThread),
+    )
+
+    first, second = Mock(), Mock()
+    for dev, name in [(first, "First"), (second, "Second")]:
+        dev.name = name
+        dev.states = {"deviceActive": True, "stationIssues": False}
+        dev.pluginProps = {
+            "stationName": "Paddington", "stationCode": "PAD",
+            "destinationName": "Bristol", "destinationCode": "BRI",
+        }
+
+    with patch.object(plugin.indigo.devices, "iter", return_value=[first, second], create=True), \
+         patch.object(plugin.indigo, "kStateImageSel", create=True), \
+         patch("plugin.routeUpdate", side_effect=[RuntimeError("broken route"), True]) as refresh:
+        with pytest.raises(instance.StopThread):
+            plugin.Plugin.runConcurrentThread(instance)
+
+    assert [call.args[0] for call in refresh.call_args_list] == [first, second]
+    first.updateStateOnServer.assert_any_call("deviceStatus", value="Awaiting update")
+    second.updateStateOnServer.assert_any_call("deviceStatus", value="Running on time")
+    assert any(record.exc_info and first.name in record.getMessage() for record in event_log.records)

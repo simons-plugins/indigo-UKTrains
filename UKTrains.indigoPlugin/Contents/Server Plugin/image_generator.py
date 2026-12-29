@@ -145,6 +145,31 @@ def _generate_single_image(
 			check=False
 		)
 
+	except subprocess.TimeoutExpired as e:
+		# subprocess hands back bytes here even though `text=True` applies
+		# only to a completed run's stdout/stderr -- decode before folding
+		# into the message, or a "b'...'" repr leaks into the Event Log.
+		stderr = e.stderr
+		if isinstance(stderr, bytes):
+			stderr = stderr.decode('utf-8', errors='replace')
+		return _report_failure(
+			"timeout", f"{board_style.capitalize()} image generation timed out", stderr or ""
+		)
+
+	except FileNotFoundError:
+		return _report_failure("interpreter_not_found", f"Python interpreter not found: {constants.PYTHON3_PATH}")
+
+	except Exception as e:
+		# exc_info=True keeps the traceback in the file log; the Event Log
+		# line stays the one-liner message (#28 review).
+		logger.log_failure(
+			key,
+			f"Unexpected error generating {board_style} image for device '{device.name}': {e}",
+			category=classify_exception(e),
+			exc_info=True,
+		)
+		return False
+	else:
 		if result.returncode == 0:
 			logger.debug(f"{board_style.capitalize()} image generated successfully for '{device.name}'")
 			if result.stderr:
@@ -185,31 +210,6 @@ def _generate_single_image(
 				f"Unknown error in {board_style} image generation (exit code {result.returncode})",
 				result.stderr,
 			)
-
-	except subprocess.TimeoutExpired as e:
-		# subprocess hands back bytes here even though `text=True` applies
-		# only to a completed run's stdout/stderr -- decode before folding
-		# into the message, or a "b'...'" repr leaks into the Event Log.
-		stderr = e.stderr
-		if isinstance(stderr, bytes):
-			stderr = stderr.decode('utf-8', errors='replace')
-		return _report_failure(
-			"timeout", f"{board_style.capitalize()} image generation timed out", stderr or ""
-		)
-
-	except FileNotFoundError:
-		return _report_failure("interpreter_not_found", f"Python interpreter not found: {constants.PYTHON3_PATH}")
-
-	except Exception as e:
-		# exc_info=True keeps the traceback in the file log; the Event Log
-		# line stays the one-liner message (#28 review).
-		logger.log_failure(
-			key,
-			f"Unexpected error generating {board_style} image for device '{device.name}': {e}",
-			category=classify_exception(e),
-			exc_info=True,
-		)
-		return False
 
 
 def _generate_departure_image(
